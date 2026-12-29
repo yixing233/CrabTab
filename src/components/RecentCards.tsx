@@ -49,8 +49,8 @@ function getCardMaterial(isDark: boolean, blur: number): React.CSSProperties {
     // 底色与模糊统一走 getSurfaceMaterial，和搜索框/工具条完全同源
     ...getSurfaceMaterial(isDark, blur),
     boxShadow: isDark
-      ? '0 10px 25px -5px rgba(0, 0, 0, 0.4), inset 0 1px 1px 0 rgba(255, 255, 255, 0.1)'
-      : '0 10px 25px -5px rgba(0, 0, 0, 0.08), inset 0 1px 1px 0 rgba(255, 255, 255, 0.8)',
+      ? '0 4px 12px -2px rgba(0, 0, 0, 0.25), inset 0 1px 1px 0 rgba(255, 255, 255, 0.1)'
+      : '0 4px 12px -2px rgba(0, 0, 0, 0.08), inset 0 1px 1px 0 rgba(255, 255, 255, 0.8)',
   };
 }
 
@@ -318,6 +318,12 @@ export const RecentCards: React.FC<RecentCardsProps> = ({
     }
   };
 
+  // 左右边缘遮罩纵向羽化，避免形成生硬矩形边界（仅挂载在兄弟节点上，避免破坏卡片 backdrop-filter）
+  const edgeOverlayFeatherStyle: React.CSSProperties = {
+    maskImage: 'linear-gradient(to bottom, transparent 0%, black 16%, black 84%, transparent 100%)',
+    WebkitMaskImage: 'linear-gradient(to bottom, transparent 0%, black 16%, black 84%, transparent 100%)',
+  };
+
   return (
     <div className="recent-cards-stage w-full select-none pointer-events-auto">
       {/* 舞台工具条：与快捷方式共用同一组件，三态开关在此状态下同样可达 */}
@@ -397,7 +403,7 @@ export const RecentCards: React.FC<RecentCardsProps> = ({
         }
       />
 
-      {/* 卡片滚动容器外壳（附带左右边缘渐变遮罩提示）
+      {/* 卡片滚动容器外壳（左右窄边柔和羽化提示，不破坏卡片毛玻璃模糊）
           垂直偏移只作用于卡片区，工具条保持与快捷方式状态同一条基线 */}
       <div
         className="relative group home-stage-content"
@@ -406,14 +412,15 @@ export const RecentCards: React.FC<RecentCardsProps> = ({
           transition: 'transform 0.25s cubic-bezier(0.2, 0, 0, 1)',
         }}
       >
-        {/* 左侧平滑微渐变遮罩 */}
+        {/* 左侧窄边羽化提示遮罩 */}
         {canScrollLeft && (
           <div
-            className={`absolute left-0 top-0 bottom-0 w-8 z-10 pointer-events-none transition-opacity duration-200 ${
+            className={`absolute left-0 top-1.5 bottom-3 w-6 z-10 pointer-events-none transition-opacity duration-200 ${
               isDark
-                ? 'bg-gradient-to-r from-[#141820]/90 to-transparent'
-                : 'bg-gradient-to-r from-white/90 to-transparent'
+                ? 'bg-gradient-to-r from-black/35 to-transparent'
+                : 'bg-gradient-to-r from-white/45 to-transparent'
             }`}
+            style={edgeOverlayFeatherStyle}
           />
         )}
 
@@ -421,7 +428,7 @@ export const RecentCards: React.FC<RecentCardsProps> = ({
         <div
           ref={scrollContainerRef}
           onScroll={checkScroll}
-          className="flex items-center gap-3 overflow-x-auto scrollbar-none px-1.5 py-1.5 overscroll-contain select-none"
+          className="flex items-center gap-3 overflow-x-auto scrollbar-none px-1.5 pt-1.5 pb-3 overscroll-contain select-none"
         >
           {loading && displayItems.length === 0 ? (
             <div className="w-full flex items-center justify-center py-6 text-xs text-neutral-400 gap-2">
@@ -510,14 +517,15 @@ export const RecentCards: React.FC<RecentCardsProps> = ({
           )}
         </div>
 
-        {/* 右侧平滑微渐变遮罩 */}
+        {/* 右侧窄边羽化提示遮罩 */}
         {canScrollRight && (
           <div
-            className={`absolute right-0 top-0 bottom-0 w-8 z-10 pointer-events-none transition-opacity duration-200 ${
+            className={`absolute right-0 top-1.5 bottom-3 w-6 z-10 pointer-events-none transition-opacity duration-200 ${
               isDark
-                ? 'bg-gradient-to-l from-[#141820]/90 to-transparent'
-                : 'bg-gradient-to-l from-white/90 to-transparent'
+                ? 'bg-gradient-to-l from-black/35 to-transparent'
+                : 'bg-gradient-to-l from-white/45 to-transparent'
             }`}
+            style={edgeOverlayFeatherStyle}
           />
         )}
       </div>

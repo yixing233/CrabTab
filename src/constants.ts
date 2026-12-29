@@ -37,13 +37,16 @@ export const RANDOM_WALLPAPER_POOL = [
 
 /** 内置默认本地壁纸（避免本地壁纸为空或初次切换时出错黑屏） */
 export const DEFAULT_LOCAL_WALLPAPER = '/default-local-wallpaper.jpg';
+/** 默认高可用在线备用壁纸（微软必应官方 CDN，避免依赖单一第三方源） */
+export const DEFAULT_ONLINE_WALLPAPER_FALLBACK =
+  'https://cn.bing.com/th?id=OHR.BeechEngland_ZH-CN1807343872_UHD.jpg&rf=LaDigue_UHD.jpg&w=1920&h=1080&c=8&rs=1&o=3&r=0';
 export const DEFAULT_SETTINGS: AppSettings = {
   language: 'zh',
   theme: 'dark',
   wallpaper: {
     type: 'online',
-    source: 'upx8_nature',
-    customUrl: 'https://cdn-hsyq-static.shanhutech.cn/bizhi/staticwp/202604/ad5e13374346ddece09e8a7a63848e6e--1018377470.jpg',
+    source: 'birdpaper_4k',
+    customUrl: DEFAULT_ONLINE_WALLPAPER_FALLBACK,
     blur: 0,
     opacity: 1,
     maskDarkness: 25,

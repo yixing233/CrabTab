@@ -79,6 +79,7 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
   const [refreshingWallpaper, setRefreshingWallpaper] = useState(false);
+  const refreshWallpaperRef = React.useRef<(silent?: boolean) => Promise<void>>(async () => {});
   const [initialized, setInitialized] = useState(false);
   // 递增即触发一次全量重新水合（用于存储降级后的自愈与跨标签页恢复）
   const [rehydrateTick, setRehydrateTick] = useState(0);
@@ -352,7 +353,7 @@ export const App: React.FC = () => {
         // 打开新标签页时更换（本次会话仅执行一次）
         if (!sessionStorage.getItem('crab_home_tab_refreshed_wallpaper')) {
           sessionStorage.setItem('crab_home_tab_refreshed_wallpaper', 'true');
-          handleRefreshWallpaper(true);
+          void refreshWallpaperRef.current(true);
         }
         return;
       }
@@ -367,9 +368,9 @@ export const App: React.FC = () => {
       const diff = now - last;
 
       if (mode === '1h' && diff >= 60 * 60 * 1000) {
-        handleRefreshWallpaper(true);
+        void refreshWallpaperRef.current(true);
       } else if (mode === '1d' && diff >= 24 * 60 * 60 * 1000) {
-        handleRefreshWallpaper(true);
+        void refreshWallpaperRef.current(true);
       }
     };
 
@@ -482,58 +483,88 @@ export const App: React.FC = () => {
     if (!settings || refreshingWallpaper) return;
     setRefreshingWallpaper(true);
 
+    const currentSource = settings.wallpaper.source;
+    const currentUrl = settings.wallpaper.customUrl || '';
+    const language = settings.language;
+
     try {
       // 优先从当前选中的在线源获取，若无则从支持动态获取的在线源列表中随机选一个
-      const currentSource = settings.wallpaper.source;
       const validSources = ONLINE_WALLPAPER_SOURCES.map((s) => s.id);
       const targetSourceId = (currentSource && validSources.includes(currentSource))
         ? currentSource
         : validSources[Math.floor(Math.random() * validSources.length)];
 
-      const res = await fetchFromOnlineSource(targetSourceId);
+      const res = await fetchFromOnlineSource(targetSourceId, currentUrl);
       const nextUrl = res.url;
 
       // 记录刷新时间戳
       localStorage.setItem('crab_home_wallpaper_last_refresh', String(Date.now()));
 
-      // 立即更新壁纸状态，由底层 Wallpaper 组件平滑加载和渐变过渡
-      handleUpdateSettings({
-        wallpaper: {
-          ...settings.wallpaper,
-          type: 'online',
-          source: targetSourceId,
-          customUrl: nextUrl,
-        },
+      // 使用函数式更新，避免加载期间覆盖用户对模糊度/遮罩等其它设置的修改
+      setSettings((prev) => {
+        if (!prev) return prev;
+        const updated: AppSettings = {
+          ...prev,
+          wallpaper: {
+            ...prev.wallpaper,
+            type: 'online',
+            source: targetSourceId,
+            customUrl: nextUrl,
+          },
+        };
+        debouncedSaveSettings(updated);
+        return updated;
       });
 
       if (!silent) {
-        const sourceMeta = ONLINE_WALLPAPER_SOURCES.find((s) => s.id === targetSourceId);
-        const name = settings.language === 'zh' ? sourceMeta?.nameZh : sourceMeta?.nameEn;
-        if (name) {
-          message.success(
-            settings.language === 'zh'
-              ? `已从「${name}」获取新壁纸`
-              : `New wallpaper fetched from ${name}`
+        if (res.fallback) {
+          message.warning(
+            language === 'zh'
+              ? '当前壁纸源暂时不可用，已自动切换至备用壁纸'
+              : 'Wallpaper source unavailable, switched to fallback wallpaper'
           );
+        } else {
+          const sourceMeta = ONLINE_WALLPAPER_SOURCES.find((s) => s.id === targetSourceId);
+          const name = language === 'zh' ? sourceMeta?.nameZh : sourceMeta?.nameEn;
+          if (name) {
+            message.success(
+              language === 'zh'
+                ? `已从「${name}」获取新壁纸`
+                : `New wallpaper fetched from ${name}`
+            );
+          }
         }
       }
       setTimeout(() => setRefreshingWallpaper(false), 400);
     } catch (err) {
       console.error('Failed to fetch from live online wallpaper source:', err);
       // Fallback 到随机池
-      const currentUrl = settings.wallpaper.customUrl || '';
       const filtered = RANDOM_WALLPAPER_POOL.filter((url) => url !== currentUrl);
       const nextUrl = filtered[Math.floor(Math.random() * filtered.length)] || RANDOM_WALLPAPER_POOL[0];
-      handleUpdateSettings({
-        wallpaper: {
-          ...settings.wallpaper,
-          type: 'online',
-          customUrl: nextUrl,
-        },
+      setSettings((prev) => {
+        if (!prev) return prev;
+        const updated: AppSettings = {
+          ...prev,
+          wallpaper: {
+            ...prev.wallpaper,
+            type: 'online',
+            customUrl: nextUrl,
+          },
+        };
+        debouncedSaveSettings(updated);
+        return updated;
       });
+      if (!silent) {
+        message.warning(
+          language === 'zh'
+            ? '当前壁纸源暂时不可用，已自动切换至备用壁纸'
+            : 'Wallpaper source unavailable, switched to fallback wallpaper'
+        );
+      }
       setRefreshingWallpaper(false);
     }
   };
+  refreshWallpaperRef.current = handleRefreshWallpaper;
 
   // Shortcuts Operations
   const handleAddShortcut = (shortcut: SiteShortcut) => {

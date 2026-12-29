@@ -42,7 +42,11 @@ import {
 import type { UploadProps } from 'antd';
 import { VerticalOffsetControl } from './VerticalOffsetControl';
 import { AppSettings, Language, WallpaperProviderId, HitokotoType, HomeContentMode } from '../types';
-import { SEARCH_ENGINES, DEFAULT_LOCAL_WALLPAPER, DEFAULT_SETTINGS } from '../constants';
+import {
+  SEARCH_ENGINES,
+  DEFAULT_LOCAL_WALLPAPER,
+  DEFAULT_ONLINE_WALLPAPER_FALLBACK,
+} from '../constants';
 import { ALL_HITOKOTO_TYPES, HitokotoTypeOption } from '../utils/hitokoto';
 import { 
   WALLPAPER_PROVIDERS, 
@@ -107,7 +111,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const [providerOverride, setProviderOverride] = useState<WallpaperProviderId | null>(null);
   const activeProvider: WallpaperProviderId = providerOverride ?? (
-    settings.wallpaper.source?.startsWith('upx8_') ? 'upx8' : 'yumus'
+    ONLINE_WALLPAPER_SOURCES.find((s) => s.id === settings.wallpaper.source)?.provider || 'birdpaper'
   );
 
   const [uploading, setUploading] = useState(false);
@@ -166,7 +170,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     ? (localMedia?.url || DEFAULT_LOCAL_WALLPAPER)
     : (currentWallpaperUrl && currentWallpaperUrl !== 'idb_local_wallpaper' && !currentWallpaperUrl.startsWith('blob:'))
       ? currentWallpaperUrl
-      : (DEFAULT_SETTINGS.wallpaper.customUrl || 'https://cn.bing.com/th?id=OHR.BeechEngland_ZH-CN1807343872_1920x1080.jpg');
+      : DEFAULT_ONLINE_WALLPAPER_FALLBACK;
 
   useEffect(() => {
     if (open) {
@@ -268,7 +272,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         });
       } else {
         // 若没有有效在线壁纸 URL，自动从当前在线源拉取一张
-        const activeSource = settings.wallpaper.source || 'bing';
+        const activeSource = settings.wallpaper.source || 'bing_uhd';
         handleSelectLiveSource(activeSource);
       }
     }
@@ -410,7 +414,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleSelectLiveSource = async (sourceId: string) => {
     setFetchingSourceId(sourceId);
     try {
-      const res = await fetchFromOnlineSource(sourceId);
+      const res = await fetchFromOnlineSource(sourceId, currentWallpaperUrl);
       onUpdateSettings({
         wallpaper: {
           ...settings.wallpaper,
@@ -420,9 +424,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         },
       });
       setIsFavorited(isWallpaperFavorited(res.url));
-      message.success(
-        `${t.appliedSuccess}${res.title ? `: ${res.title}` : ''}`
-      );
+      if (res.fallback) {
+        message.warning(
+          settings.language === 'zh'
+            ? '当前壁纸源暂时不可用，已自动切换至备用壁纸'
+            : 'Wallpaper source unavailable, switched to fallback wallpaper'
+        );
+      } else {
+        message.success(
+          `${t.appliedSuccess}${res.title ? `: ${res.title}` : ''}`
+        );
+      }
     } catch (e) {
       console.error(e);
       message.error(t.uploadFail);
@@ -450,7 +462,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   // 当前激活的在线壁纸分类 ID
-  const currentOnlineSourceId = settings.wallpaper.source || 'upx8_nature';
+  const currentOnlineSourceId = settings.wallpaper.source || 'birdpaper_4k';
   const currentSourceItem = ONLINE_WALLPAPER_SOURCES.find((s) => s.id === currentOnlineSourceId);
 
   // 1. Wallpaper Tab Content
@@ -533,13 +545,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           ) : (
             <img
+              key={previewUrl}
               src={previewUrl}
               alt="Current Wallpaper"
+              referrerPolicy="no-referrer"
               className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
               onError={(e) => {
-                (e.target as HTMLImageElement).src =
-                  DEFAULT_SETTINGS.wallpaper.customUrl ||
-                  'https://cn.bing.com/th?id=OHR.BeechEngland_ZH-CN1807343872_1920x1080.jpg';
+                const img = e.currentTarget;
+                const step = Number(img.dataset.fallbackStep || '0');
+                if (step === 0) {
+                  img.dataset.fallbackStep = '1';
+                  if (img.src !== DEFAULT_ONLINE_WALLPAPER_FALLBACK) {
+                    img.src = DEFAULT_ONLINE_WALLPAPER_FALLBACK;
+                    return;
+                  }
+                }
+                if (step <= 1) {
+                  img.dataset.fallbackStep = '2';
+                  img.src = DEFAULT_LOCAL_WALLPAPER;
+                  return;
+                }
+                img.onerror = null;
               }}
             />
           )}
@@ -635,7 +661,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       {currentSubTab === 'online' && (
         <div className="space-y-3.5">
           {/* 壁纸源服务商卡片 */}
-          <div className={`p-3 sm:p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+          <div className={`p-3 sm:p-3.5 rounded-xl border flex flex-col gap-2.5 ${
             isDark ? 'border-white/8 bg-white/[0.03]' : 'border-gray-200/80 bg-gray-50/50'
           }`}>
             <div>
@@ -644,23 +670,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
               <div className="text-[11px] text-neutral-400 mt-0.5">
                 {settings.language === 'zh'
-                  ? '切换官方高可用图库服务商'
-                  : 'Switch between curated wallpaper providers'}
+                  ? '切换官方高可用图库服务商，当前源异常时自动降级备用'
+                  : 'Switch between curated wallpaper providers with automatic fallback'}
               </div>
             </div>
 
-            <Segmented<WallpaperProviderId>
-              value={activeProvider}
-              onChange={(val) => setProviderOverride(val)}
-              options={WALLPAPER_PROVIDERS.map((p) => ({
-                value: p.id,
-                label: (
-                  <span className="font-medium text-xs px-2 py-0.5">
-                    {settings.language === 'zh' ? p.nameZh : p.nameEn}
-                  </span>
-                ),
-              }))}
-            />
+            <div className="flex flex-wrap gap-1.5">
+              {WALLPAPER_PROVIDERS.map((p) => {
+                const isActive = activeProvider === p.id;
+                return (
+                  <Tooltip
+                    key={p.id}
+                    title={settings.language === 'zh' ? p.descZh : p.descEn}
+                    placement="top"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setProviderOverride(p.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all cursor-pointer ${
+                        isActive
+                          ? isDark
+                            ? 'bg-blue-500/20 border-blue-400/50 text-blue-300 shadow-sm'
+                            : 'bg-blue-500 border-blue-500 text-white shadow-sm'
+                          : isDark
+                            ? 'bg-white/[0.04] border-white/10 text-white/75 hover:bg-white/[0.08] hover:text-white'
+                            : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-100 hover:text-gray-900'
+                      }`}
+                    >
+                      {settings.language === 'zh' ? p.nameZh : p.nameEn}
+                    </button>
+                  </Tooltip>
+                );
+              })}
+            </div>
           </div>
 
           {/* 下拉菜单切换壁纸类型（动漫、风景、游戏、萌宠等） */}
@@ -687,7 +729,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }
                 onChange={(sourceId) => handleSelectLiveSource(sourceId)}
                 loading={fetchingSourceId !== null}
-                style={{ width: 110 }}
+                style={{ width: 132 }}
                 options={ONLINE_WALLPAPER_SOURCES.filter((s) => s.provider === activeProvider).map((src) => ({
                   value: src.id,
                   label: settings.language === 'zh' ? src.badgeZh : src.badgeEn,

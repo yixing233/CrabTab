@@ -1,22 +1,31 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { WallpaperConfig } from '../types';
 import { getLocalMediaInfo } from '../utils/storage';
-import { DEFAULT_LOCAL_WALLPAPER, DEFAULT_SETTINGS } from '../constants';
+import { DEFAULT_LOCAL_WALLPAPER, DEFAULT_ONLINE_WALLPAPER_FALLBACK } from '../constants';
 
 interface WallpaperProps {
   config: WallpaperConfig;
   theme: 'dark' | 'light' | 'auto';
 }
 
+const FALLBACK_CHAIN = [DEFAULT_ONLINE_WALLPAPER_FALLBACK, DEFAULT_LOCAL_WALLPAPER];
+
+function formatCssUrl(url: string): string {
+  const escaped = url.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return `url("${escaped}")`;
+}
+
 export const Wallpaper: React.FC<WallpaperProps> = ({ config }) => {
   const [localMedia, setLocalMedia] = useState<{ url: string; isVideo: boolean } | null>(null);
 
-  // 双缓冲壁纸状态：保证切换时旧图不闪烁，新图即刻加载并平滑交叉淡入
+  // 双缓冲壁纸状态：保证切换时旧图不闪烁，新图确认加载成功后才平滑交叉淡入
   const [currentOnlineUrl, setCurrentOnlineUrl] = useState<string>('');
   const currentOnlineUrlRef = useRef<string>('');
   const [nextOnlineUrl, setNextOnlineUrl] = useState<string | null>(null);
   const [nextReady, setNextReady] = useState<boolean>(false);
-  const loadingTimerRef = useRef<any>(null);
+  const loadingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rafRef = useRef<number | null>(null);
+
   // 本地图片/视频统一合并为本地壁纸
   useEffect(() => {
     let active = true;
@@ -49,76 +58,148 @@ export const Wallpaper: React.FC<WallpaperProps> = ({ config }) => {
     ) {
       return raw;
     }
-    return DEFAULT_SETTINGS.wallpaper.customUrl || 'https://cn.bing.com/th?id=OHR.BeechEngland_ZH-CN1807343872_1920x1080.jpg';
+    return DEFAULT_ONLINE_WALLPAPER_FALLBACK;
   }, [config.type, config.customUrl]);
 
-  // 当目标 URL 变动时，实时预加载并交叉淡入，无需刷新页面
+  // 当目标 URL 变动时，安全预加载并交叉淡入；失败时按降级链回退，绝不覆盖为黑屏
   useEffect(() => {
     if (!targetOnlineUrl) return;
+
+    let isCancelled = false;
+    let activeImg: HTMLImageElement | null = null;
+    let verifyTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      isCancelled = true;
+      if (verifyTimer) {
+        clearTimeout(verifyTimer);
+        verifyTimer = null;
+      }
+      if (loadingTimerRef.current) {
+        clearTimeout(loadingTimerRef.current);
+        loadingTimerRef.current = null;
+      }
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (activeImg) {
+        activeImg.onload = null;
+        activeImg.onerror = null;
+        activeImg = null;
+      }
+    };
+
+    const verifyUrl = (url: string, timeoutMs: number): Promise<boolean> => {
+      if (url.startsWith('/')) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        let settled = false;
+        const img = new Image();
+        img.referrerPolicy = 'no-referrer';
+        activeImg = img;
+
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          if (verifyTimer) {
+            clearTimeout(verifyTimer);
+            verifyTimer = null;
+          }
+          img.onload = null;
+          img.onerror = null;
+          if (activeImg === img) activeImg = null;
+          resolve(ok);
+        };
+
+        verifyTimer = setTimeout(() => finish(false), timeoutMs);
+        img.onload = () => finish(img.naturalWidth > 0);
+        img.onerror = () => finish(false);
+        img.src = url;
+      });
+    };
+
+    const applyImmediate = (url: string) => {
+      if (isCancelled) return;
+      currentOnlineUrlRef.current = url;
+      setCurrentOnlineUrl(url);
+      setNextOnlineUrl(null);
+      setNextReady(false);
+    };
+
+    const applyWithFade = (url: string) => {
+      if (isCancelled) return;
+      if (currentOnlineUrlRef.current === url) {
+        setNextOnlineUrl(null);
+        setNextReady(false);
+        return;
+      }
+      setNextOnlineUrl(url);
+      setNextReady(false);
+
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        if (isCancelled) return;
+        setNextReady(true);
+        if (loadingTimerRef.current) clearTimeout(loadingTimerRef.current);
+        loadingTimerRef.current = setTimeout(() => {
+          if (!isCancelled) {
+            currentOnlineUrlRef.current = url;
+            setCurrentOnlineUrl(url);
+            setNextOnlineUrl(null);
+            setNextReady(false);
+          }
+        }, 550);
+      });
+    };
+
+    const runFallbackChain = async (failedUrl: string) => {
+      const candidates = FALLBACK_CHAIN.filter((u) => u !== failedUrl);
+      for (const candidate of candidates) {
+        if (isCancelled) return;
+        const ok = await verifyUrl(candidate, 8000);
+        if (isCancelled) return;
+        if (ok) {
+          applyImmediate(candidate);
+          return;
+        }
+      }
+      applyImmediate(DEFAULT_LOCAL_WALLPAPER);
+    };
+
     const prev = currentOnlineUrlRef.current;
+
     if (!prev) {
-      currentOnlineUrlRef.current = targetOnlineUrl;
-      setCurrentOnlineUrl(targetOnlineUrl);
-      return;
+      // 首次渲染：先立即展示目标 URL（命中缓存时零延迟），同时后台校验可达性
+      applyImmediate(targetOnlineUrl);
+      void (async () => {
+        const ok = await verifyUrl(targetOnlineUrl, 8000);
+        if (isCancelled || ok) return;
+        console.warn('[Wallpaper] Initial wallpaper failed to load, falling back:', targetOnlineUrl);
+        await runFallbackChain(targetOnlineUrl);
+      })();
+      return cleanup;
     }
 
     if (targetOnlineUrl === prev) {
-      if (currentOnlineUrl !== targetOnlineUrl) {
-        setCurrentOnlineUrl(targetOnlineUrl);
-      }
-      return;
+      return cleanup;
     }
-    // 准备切换新图
-    setNextOnlineUrl(targetOnlineUrl);
-    setNextReady(false);
 
-    let isCancelled = false;
-    const img = new Image();
-    img.referrerPolicy = 'no-referrer';
-
-    const defaultFallback =
-      DEFAULT_SETTINGS.wallpaper.customUrl ||
-      'https://cn.bing.com/th?id=OHR.BeechEngland_ZH-CN1807343872_1920x1080.jpg';
-
-    const onImageLoaded = () => {
+    // 后续切换：严格等待新图加载成功后才交叉淡入，失败则保留当前可用壁纸
+    void (async () => {
+      const ok = await verifyUrl(targetOnlineUrl, 12000);
       if (isCancelled) return;
-      setNextReady(true);
-      if (loadingTimerRef.current) clearTimeout(loadingTimerRef.current);
-      // 500ms 后旧图退场，新图成为当前主图
-      loadingTimerRef.current = setTimeout(() => {
-        if (!isCancelled) {
-          currentOnlineUrlRef.current = targetOnlineUrl;
-          setCurrentOnlineUrl(targetOnlineUrl);
-          setNextOnlineUrl(null);
-          setNextReady(false);
-        }
-      }, 550);
-    };
-
-    img.onload = onImageLoaded;
-    img.onerror = () => {
-      if (isCancelled) return;
-      if (targetOnlineUrl !== defaultFallback) {
-        console.warn('Failed to load wallpaper image, fallback to default:', targetOnlineUrl);
-        currentOnlineUrlRef.current = defaultFallback;
-        setCurrentOnlineUrl(defaultFallback);
-        setNextOnlineUrl(null);
-        setNextReady(false);
+      if (ok) {
+        applyWithFade(targetOnlineUrl);
       } else {
-        onImageLoaded();
+        console.warn('[Wallpaper] Failed to load new wallpaper, keeping current:', targetOnlineUrl);
+        const currentOk = await verifyUrl(prev, 4000);
+        if (isCancelled || currentOk) return;
+        await runFallbackChain(targetOnlineUrl);
       }
-    };
-    img.src = targetOnlineUrl;
+    })();
 
-    // 兜底超时：若网络慢或跨域挂起，最长 1.2s 强制应用并显示
-    const fallbackTimer = setTimeout(onImageLoaded, 1200);
-
-    return () => {
-      isCancelled = true;
-      clearTimeout(fallbackTimer);
-      if (loadingTimerRef.current) clearTimeout(loadingTimerRef.current);
-    };
-  }, [targetOnlineUrl, currentOnlineUrl]);
+    return cleanup;
+  }, [targetOnlineUrl]);
 
   // 背景渲染内容
   let backgroundContent: React.ReactNode = null;
@@ -150,11 +231,7 @@ export const Wallpaper: React.FC<WallpaperProps> = ({ config }) => {
     }
   } else {
     // 双缓冲在线壁纸图层
-    const currentUrl =
-      currentOnlineUrl ||
-      targetOnlineUrl ||
-      DEFAULT_SETTINGS.wallpaper.customUrl ||
-      'https://cn.bing.com/th?id=OHR.BeechEngland_ZH-CN1807343872_1920x1080.jpg';
+    const currentUrl = currentOnlineUrl || targetOnlineUrl || DEFAULT_ONLINE_WALLPAPER_FALLBACK;
     backgroundContent = (
       <div className="relative w-full h-full overflow-hidden">
         {/* 当前图层 */}
@@ -163,7 +240,7 @@ export const Wallpaper: React.FC<WallpaperProps> = ({ config }) => {
             key={`curr-${currentUrl}`}
             className="absolute inset-0 w-full h-full bg-cover bg-center transition-all duration-700 transform scale-105"
             style={{
-              backgroundImage: `url(${currentUrl})`,
+              backgroundImage: formatCssUrl(currentUrl),
             }}
           />
         )}
@@ -176,7 +253,7 @@ export const Wallpaper: React.FC<WallpaperProps> = ({ config }) => {
               nextReady ? 'opacity-100' : 'opacity-0'
             }`}
             style={{
-              backgroundImage: `url(${nextOnlineUrl})`,
+              backgroundImage: formatCssUrl(nextOnlineUrl),
             }}
           />
         )}

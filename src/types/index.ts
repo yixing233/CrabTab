@@ -29,7 +29,7 @@ export interface OnlineWallpaperItem {
   url: string;
 }
 
-export type WallpaperProviderId = 'yumus' | 'upx8';
+export type WallpaperProviderId = 'birdpaper' | 'wallhaven' | 'unsplash' | 'yumus' | 'upx8';
 
 export interface OnlineWallpaperSourceItem {
   id: string;
